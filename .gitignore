@@ -1,0 +1,14 @@
+# API 키
+.env
+
+# 조회·판단 저장분과 결과물
+cache/
+cache_llm/
+out/
+__pycache__/
+
+# 오토런 창이 적어 둔 지난번 엑셀 경로
+autorun.json
+
+# 설명용 PPT는 올리지 않는다
+*.pptx
