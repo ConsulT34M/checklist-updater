@@ -62,8 +62,10 @@ def main(argv=None):
     xlsx_out = out_dir / f"현행화_리포트_{stamp}.xlsx"
     json_out = out_dir / f"현행화_결과_{stamp}.json"
     report.write(xlsx_out, src.name, layout, items, data, orphans, api.stats)
-    json_out.write_text(json.dumps(dict({"source": src.name, "layout": layout, "items": items}, **data),
-                                   ensure_ascii=False, indent=1), encoding="utf-8")
+    payload = dict({"source": src.name, "layout": layout, "items": items}, **data)
+    if api.stats["실패"]:  # 다음 단계가 경고할 수 있게 적어 둔다. 실패가 없으면 결과 파일은 전과 똑같다
+        payload["lookup_failed"] = api.stats["실패"]
+    json_out.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
 
     counts = {}
     for r in results:
@@ -72,7 +74,7 @@ def main(argv=None):
     print(f"  리포트: {xlsx_out}")
     print(f"  JSON:   {json_out}")
     if api.stats["실패"]:
-        print("  ※ 조회 실패가 있습니다. 잠시 뒤 다시 실행하면 실패한 것만 다시 조회합니다.")
+        print(f"  ※ 법제처 조회 실패 {api.stats['실패']}건: 이 결과는 현행화가 덜 된 것입니다. 잠시 뒤 다시 실행하면 실패한 것만 다시 조회합니다.")
     return 0
 
 

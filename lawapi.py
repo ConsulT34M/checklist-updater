@@ -13,6 +13,17 @@ from pathlib import Path
 URL = "https://www.law.go.kr/lawmcp"
 
 
+def unavailable(data):
+    """서버가 오류 없이 "확인 불가"라고 답했으면 그 까닭을, 아니면 빈 글자를 돌려준다.
+
+    법제처 쪽 일시 장애 때 이런 답이 온다. 내용이 없는 답이므로 조회 실패로 다룬다.
+    """
+    if not isinstance(data, dict) or data.get("결과") != "확인 불가":
+        return ""
+    why = next((v for k, v in data.items() if k.endswith("사유") and isinstance(v, str) and v), "")
+    return why or str(data.get("안내") or "") or "까닭을 알려 주지 않음"
+
+
 class LawApi:
     def __init__(self, cache_dir, url=URL, refresh=False, pause=0.2):
         self.url = url
@@ -35,7 +46,8 @@ class LawApi:
             except (OSError, json.JSONDecodeError):
                 # 중간에 프로세스가 끊겨 잘린 캐시는 버리고 서버에서 다시 받는다.
                 cached = None
-            if cached is not None:
+            # 옛 판이 저장해 둔 "확인 불가" 답은 쓰지 않고 다시 받는다.
+            if isinstance(cached, dict) and not unavailable(cached.get("data")):
                 self.stats["캐시"] += 1
                 return cached
 
@@ -72,6 +84,9 @@ class LawApi:
                     "error": message or None,
                     "not_found": "찾지 못했다" in message,
                 }
+                why = unavailable(data)
+                if out["ok"] and why:  # 실패로 치고 저장하지 않는다. 곧바로 되묻지 않고 다음 실행 때 다시 받는다.
+                    out.update(ok=False, error=f"법제처가 '확인 불가'로 답했습니다: {why}"[:300])
                 break
             except Exception as e:  # 통신 장애: 잠깐 쉬고 다시 시도
                 out = {"ok": False, "data": None, "text": "", "error": f"통신 오류: {e!r}", "not_found": False}

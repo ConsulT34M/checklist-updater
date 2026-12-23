@@ -80,11 +80,14 @@ def pipeline(xlsx, want_ai, say, status, ask, holder):
     if bad:
         return False, "결과 파일이 Excel에 열려 있습니다. 닫은 뒤 다시 실행하세요: " + ", ".join(bad)
 
+    holder.pop("warn", None)
     status("1/3 법제처와 비교하는 중…")
     say("==== 1/3 법제처 대조 (무료) ====")
-    rc, _ = run_step("run.py", [xlsx], say, holder)
+    rc, lines = run_step("run.py", [xlsx], say, holder)
     if rc:
         return False, "법제처 대조에서 멈췄습니다. 아래 기록을 확인하세요."
+    fm = re.search(r"조회: 새로 호출 \d+건, 저장분 재사용 \d+건, 실패 (\d+)건", "\n".join(lines))
+    failed = int(fm.group(1)) if fm else 0  # 법제처 조회 실패 건수: 0이 아니면 결과가 덜 된 것이다
     result = OUT / f"현행화_결과_{stamp}.json"
     if not result.is_file():  # 자정을 넘긴 경우 등: 가장 최근 결과를 쓴다
         found = list(OUT.glob("현행화_결과_*.json"))
@@ -108,7 +111,7 @@ def pipeline(xlsx, want_ai, say, status, ask, holder):
         else:
             n, reuse, cost = int(m.group(1)), int(m.group(2)), c.group(1) if c else "계산하지 못함"
             say(f"새로 받을 항목 {n}개, 받아 둔 항목 {reuse}개, 예상 비용 약 {cost}")
-            if ask(n, reuse, cost):
+            if ask(n, reuse, cost, failed):
                 mode = "--yes"
                 status(f"2/3 AI 판단을 받는 중… ({n}개 항목, 몇 분 걸립니다)")
             else:
@@ -127,6 +130,10 @@ def pipeline(xlsx, want_ai, say, status, ask, holder):
         return False, "엑셀 반영에서 멈췄습니다. 아래 기록을 확인하세요."
     cells = next((re.match(r"(고친 칸 \d+개)", l).group(1) for l in lines if l.startswith("고친 칸")), "")
     state = next((l.replace("자동화 상태: ", "") for l in lines if l.startswith("자동화 상태:")), "")
+    warn = next((l for l in lines if l.startswith("※ 법제처 조회 실패")), "")
+    if warn or failed:  # 끝까지 갔어도 덜 된 결과임을 맨 앞에 알린다
+        holder["warn"] = warn or f"※ 법제처 조회 실패 {failed}건. 이 결과는 현행화가 덜 된 것입니다."
+        return True, "법제처 조회 실패가 있어 현행화가 덜 됐습니다. 잠시 뒤 다시 실행하세요." + (f" ({cells})" if cells else "")
     return True, "끝났습니다. " + " · ".join(x for x in (cells, state) if x)
 
 
@@ -237,10 +244,10 @@ class App:
 
         threading.Thread(target=work, daemon=True).start()
 
-    def ask(self, n, reuse, cost):
+    def ask(self, n, reuse, cost, failed=0):
         """작업 쪽에서 부른다. 물음 창은 화면 쪽에서 띄우고 답을 기다린다."""
         answer, ready = {}, threading.Event()
-        self.q.put(("ask", (n, reuse, cost, answer, ready)))
+        self.q.put(("ask", (n, reuse, cost, failed, answer, ready)))
         ready.wait()
         return answer.get("yes", False)
 
@@ -267,10 +274,13 @@ class App:
                 elif kind == "status":
                     self.status.set(v)
                 elif kind == "ask":
-                    n, reuse, cost, answer, ready = v
+                    n, reuse, cost, failed, answer, ready = v
                     msg = (f"AI 판단을 새로 받을 항목: {n}개\n(받아 둔 {reuse}개는 다시 쓰므로 비용이 들지 않습니다)\n\n"
-                           f"예상 비용: 약 {cost} (Claude API)\n\n계속할까요?\n"
-                           "'아니요'를 누르면 새로 받지 않고, 받아 둔 판단까지만 반영합니다.")
+                           f"예상 비용: 약 {cost} (Claude API)\n\n"
+                           + (f"※ 법제처 조회 실패 {failed}건: 대조 결과가 덜 된 상태입니다. 지금 받으면 덜 된 자료로 받게 되고, "
+                              "조회가 다 된 뒤 그 항목을 다시(비용을 또 내고) 받아야 할 수 있습니다. "
+                              "'아니요'를 누르고 잠시 뒤 다시 실행하는 것을 권합니다.\n\n" if failed else "")
+                           + "계속할까요?\n'아니요'를 누르면 새로 받지 않고, 받아 둔 판단까지만 반영합니다.")
                     if self.test.get("auto"):  # 확인용 실행은 절대 '예'라고 답하지 않는다
                         self.q.put(("log", "[확인용] 물음 창 내용: " + msg.replace("\n", " / ")))
                         answer["yes"] = False
@@ -285,6 +295,15 @@ class App:
                     if ok:
                         self.b_review.configure(state="normal")
                         self.b_report.configure(state="normal")
+                    warn = self.holder.pop("warn", "")
+                    if warn:  # 끝났다는 말만 보고 다 된 결과로 여기지 않게 따로 알린다
+                        text = (warn.lstrip("※ ").split(". ")[0].rstrip(".") + ".\n\n"
+                                "지금 나온 결과 파일은 법령 칸이 덜 고쳐진 것이니 쓰지 마세요.\n"
+                                "잠시 뒤 '실행'을 다시 누르면 실패한 것만 다시 조회합니다.")
+                        if self.test.get("auto"):
+                            self.q.put(("log", "[확인용] 경고 창 내용: " + text.replace("\n", " / ")))
+                        else:
+                            messagebox.showwarning("법제처 조회 실패", text, parent=self.root)
                     if self.test.get("auto"):
                         self.root.after(700, self.finish_test)
         except queue.Empty:

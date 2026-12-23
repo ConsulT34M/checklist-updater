@@ -91,6 +91,11 @@ def _squash(s):
     return re.sub(r"[\sㆍ·]", "", s or "")
 
 
+def _d(x):
+    """묶음(dict)이 올 자리에 다른 것이 오면 빈 묶음으로 본다. 서버가 "확인 불가" 같은 글자로 답할 때가 있다."""
+    return x if isinstance(x, dict) else {}
+
+
 # ---------------------------------------------------------------- 규정(법령·고시) 확인
 
 def resolve_rule(api, col, name, date):
@@ -114,11 +119,13 @@ def resolve_rule(api, col, name, date):
         if date:
             c = api.call("compare_law_versions", {"law_name": rule["official"], "from_date": date}, timeout=180)
             if c["ok"]:
-                d = c["data"] or {}
+                d = _d(c["data"])
                 rule["amend_count"] = d.get("사이에_시행된_개정_수")
-                cmp_ = d.get("대비") or {}
-                names = [x.get("조문", "") for x in cmp_.get("변경조문") or [] if x.get("구분") == "신설"]
-                names += [s[:-3].strip() for s in (cmp_.get("생략") or {}).get("조문") or [] if s.endswith(" 신설")]
+                if d.get("대비") and not isinstance(d["대비"], dict):
+                    rule["note"] = "기준일 이후 신구 대비를 받지 못했습니다."
+                cmp_ = _d(d.get("대비"))
+                names = [x.get("조문", "") for x in cmp_.get("변경조문") or [] if isinstance(x, dict) and x.get("구분") == "신설"]
+                names += [s[:-3].strip() for s in _d(cmp_.get("생략")).get("조문") or [] if isinstance(s, str) and s.endswith(" 신설")]
                 for n in names:
                     m = _ART_LABEL.match(n)
                     if m:
@@ -183,12 +190,16 @@ def fetch_article(api, rule, c):
         if rule["date"] and art["status"] != "error":
             c2 = api.call("compare_law_versions", {"law_name": rule["official"], "from_date": rule["date"], "no": no_str(c)}, timeout=180)
             if c2["ok"]:
-                d = c2["data"] or {}
-                art["old_text"] = (d.get("조문_전문") or {}).get("시작_시점")
-                ch = (d.get("대비") or {}).get("변경조문") or []
-                if ch:
+                d = _d(c2["data"])
+                art["old_text"] = _d(d.get("조문_전문")).get("시작_시점")
+                if d.get("대비") and not isinstance(d["대비"], dict):
+                    art["cmp_failed"] = True
+                ch = _d(d.get("대비")).get("변경조문") or []
+                if ch and isinstance(ch[0], dict):
                     art["changes"] = ch[0].get("바뀐_부분") or []
                     art["renumbered"] = ch[0].get("번호만_바뀐_곳") or []
+            elif not c2["not_found"]:
+                art["cmp_failed"] = True
     elif rule["kind"] == "admin":
         r = api.call("get_admin_rule", {"query": rule["official"], "no": no_str(c)})
         arts = ((r["data"] or {}).get("조문") or []) if r["ok"] else []
@@ -302,6 +313,8 @@ def judge(c, rule, art, toc_for_move):
             res["verdict"], res["explain"] = V_SAME, "인용한 문장이 현행 조문에 그대로 있습니다."
         if res["title_changed"] and res["verdict"] != V_REPLACED:
             res["explain"] += f" 조문 제목이 '{art['title']}'(으)로 바뀌었습니다."
+        if art.get("cmp_failed"):
+            res["explain"] += " 법제처 신구 대비를 받지 못해, 같은 조의 다른 변경은 확인하지 못했습니다. 다시 실행해 확인하세요."
 
     # 법제처 신구 대비: 인용한 항에 걸린 변경과 그 밖의 변경을 나눈다
     hang = cited_hang(c["lines"])

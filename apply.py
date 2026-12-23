@@ -34,7 +34,7 @@ from lxml import etree  # noqa: E402
 
 import automation  # noqa: E402
 from automation import AUTO  # noqa: E402
-from compare import clean_unit, norm, sim, units_of  # noqa: E402
+from compare import V_ERR, clean_unit, norm, sim, units_of  # noqa: E402
 from extract import BYL, HEAD, TAG, sheet_fingerprint  # noqa: E402
 
 K, A, D = "keep", "add", "del"
@@ -767,6 +767,15 @@ def main(argv=None):
              f"AI 판단을 반영한 항목: {n_ai}/{n_items}개."]
     if jnote:
         notes.append(jnote)
+    # 법제처 조회에 실패한 것이 있으면 결과가 덜 된 것임을 맨 앞에 적는다
+    n_fail = int(data.get("lookup_failed") or 0)
+    n_err = sum(1 for r in list(data.get("results") or []) + list(data.get("penalty_results") or []) if r.get("verdict") == V_ERR)
+    warn = ""
+    if n_fail or n_err:
+        warn = ("※ 법제처 조회 실패: " + ", ".join(x for x in (f"실패한 조회 {n_fail}건" if n_fail else "",
+                                                          f"확인하지 못한 조문 인용 {n_err}건" if n_err else "") if x)
+                + ". 이 결과는 현행화가 덜 된 것입니다. 잠시 뒤 다시 실행하세요(실패한 것만 다시 조회합니다).")
+        notes.insert(0, warn)
     rows = []
     for it in data["items"]:
         s, a = status[it["code"]], (judged.get(it["code"]) or {}).get("answer") or {}
@@ -774,7 +783,7 @@ def main(argv=None):
         rows.append([it["code"], s["row"], s["status"], ["• " + w for w in s["why"]], a.get("verdict", "(AI 판단 없음)"),
                      s["cite_cells"], s["text_cells"], s["level_cells"], ["• " + x for x in blocking], ["• " + x for x in memo]])
     xlsx = out_dir / f"현행화_리포트_{stamp}.xlsx"
-    report.add_changes(xlsx, log, notes, status=rows, status_notes=[
+    report.add_changes(xlsx, log, notes, status=rows, status_notes=([warn] if warn else []) + [
         f"자동 반영 {counts[automation.AUTO]}개 / 검토 필요 {counts[automation.REVIEW]}개 / 판단 불가 {counts[automation.UNRESOLVED]}개. "
         "상태는 실행을 멈추는 장치가 아니라, 어디부터 확인할지 알려 주는 표시입니다.",
         "자동 반영: 코드 검증을 모두 통과한 항목입니다. 반영본에서 색을 지우고 확정했습니다.",
@@ -803,6 +812,8 @@ def main(argv=None):
         print("  사람이 검토를 마친 뒤 모두 확정한 파일이 필요하면 같은 명령 끝에 --final all 을 붙여 apply.py를 다시 실행하세요.")
     print(f"항목별 상태와 까닭: {xlsx} 의 '자동화 결과' 시트")
     print(f"변경 내역 {len(log)}건: {xlsx} 의 '체크리스트 변경 내역' 시트")
+    if warn:
+        print(warn)
     return 0
 
 

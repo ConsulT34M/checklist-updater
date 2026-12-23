@@ -16,6 +16,7 @@
 """
 import argparse
 import datetime
+import json
 import sys
 from pathlib import Path
 
@@ -70,6 +71,13 @@ def main(argv=None):
         print("=" * 20, "2/3 AI 판단: 건너뜀 (--no-ai)", "=" * 20)
     else:
         print("=" * 20, "2/3 AI 판단 (Claude API 비용 발생)", "=" * 20)
+        try:
+            failed = int(json.loads(result.read_text(encoding="utf-8")).get("lookup_failed") or 0)
+        except (OSError, ValueError):
+            failed = 0
+        if failed:
+            print(f"※ 법제처 조회 실패 {failed}건: 대조 결과가 덜 된 상태입니다. 지금 AI 판단을 받으면 덜 된 자료로 받게 되고,")
+            print("  조회가 다 된 뒤에는 그 항목을 다시(비용을 또 내고) 받아야 할 수 있습니다. 다시 실행해 실패가 없어진 뒤 받는 것을 권합니다.")
         rc = judge.main([str(result)] + (["--yes"] if args.yes else []) + (["--only", args.only] if args.only else [])
                         + (["--limit", str(args.limit)] if args.limit else []))
         if rc:
