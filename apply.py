@@ -139,27 +139,38 @@ def _insert_in_order(dst, text, hint):
     units.insert(pos, (text, A))
 
 
-def added_tail(line, cur_units):
+def added_tail(line, cur_units, block=()):
     """인용한 줄이 현행 문장 하나의 앞부분과 똑같고 그 뒤에 글이 더 이어지면, 더 붙은 글을 돌려준다(없으면 빈 글자).
 
     "…하여야 한다." 뒤에 "다만, …" 같은 단서가 붙은 경우다. 인용한 줄이 현행 조문 안에 그대로 있어서 글자 대조로는
-    '그대로'로 보이므로 따로 찾는다. 문장 중간에서 줄만 바꿔 적은 발췌는 세지 않도록 마침표로 끝나는 줄만 본다.
-    cur_units는 개정 표시를 뗀(clean_unit) 현행 문장들이다.
+    '그대로'로 보이므로 따로 찾는다. 기준은 '현행 조문에서 그 자리가 문장의 끝인가'다. 체크리스트가 마침표 없이
+    적은 줄("…영구 삭제")도 현행에서 바로 뒤가 마침표면 본다. 문장 중간에서 줄만 바꿔 적은 발췌("…대통령령으로 정하는"
+    다음 줄에 "기간 동안…")는 바로 뒤가 마침표가 아니므로 세지 않는다.
+    cur_units는 개정 표시를 뗀(clean_unit) 현행 문장들, block은 같은 조문 인용에 적힌 줄들이다(붙은 글이 이미
+    다른 줄에 적혀 있으면 빠진 것이 아니다).
     """
     nl = norm(line)
-    if len(nl) < 8 or not nl.endswith("."):
+    if len(nl) < 8:
         return ""
     for u in cur_units:
         nu = norm(u)
         if len(nu) > len(nl) and nu.startswith(nl):
             k = next(k for k in range(1, len(u) + 1) if len(norm(u[:k])) >= len(nl))
-            return u[k:].strip()
+            rest = u[k:].strip()
+            if not nl.endswith("."):
+                if not rest.startswith("."):
+                    return ""
+                rest = rest[1:].strip()
+            head = norm(rest)[:25]
+            if not head or any(head in norm(b) for b in block):
+                return ""
+            return rest
     return ""
 
 
-def note_tail(log, code, cell, kind, target, line, cur_units):
+def note_tail(log, code, cell, kind, target, line, cur_units, block=()):
     """그대로 두는 줄 뒤에 현행 조문에는 글이 더 있으면 변경 내역에 적고, 사람이 확인할 곳으로 올린다."""
-    tail = added_tail(line, cur_units)
+    tail = added_tail(line, cur_units, block)
     if tail:
         log.add(code, cell, kind, target, line.strip(), "(그대로 둠)", BY_CODE,
                 "인용한 문장은 현행 조문에 그대로 있지만, 현행 조문에는 그 뒤에 글이 더 있습니다: \""
@@ -234,13 +245,14 @@ def plan_block(blk, res, ai, is_pen, col_of_rule, moves, log):
                     log.add(code, cell, kind, target, o, "(삭제)", BY_AI_PICK, "현행 조문에서 고른 줄에 대응하는 문장이 없습니다. " + ai_note)
         elif mode == "pair":
             pairs = {norm(p["old"]): p for p in res["pairs"]}
+            written = olds + [clean_unit(p["new"]) for p in res["pairs"] if p.get("new")]  # 이 칸에 이미 있거나 곧 들어갈 글
             units, seen = [], set()
             for raw in ([blk["inline"]] if blk["inline"].strip() else []) + body:
                 p = pairs.get(norm(raw)) if raw.strip() else None
                 if p is None:
                     units.append((raw, K))
                     if raw.strip():
-                        note_tail(log, code, cell, kind, target, raw, cur_units)
+                        note_tail(log, code, cell, kind, target, raw, cur_units, written)
                     continue
                 new = clean_unit(p["new"])
                 if new and norm(new) not in seen:
@@ -259,7 +271,7 @@ def plan_block(blk, res, ai, is_pen, col_of_rule, moves, log):
         else:  # keep
             units = ([(blk["inline"], K)] if inline else []) + [(l, K) for l in body]
             for o in olds:
-                note_tail(log, code, cell, kind, target, o, cur_units)
+                note_tail(log, code, cell, kind, target, o, cur_units, olds)
         if mode != "keep" and units and all(k == D for _, k in units):
             # 남는 문장이 하나도 없으면 제목만 남기지 않고 조문 전체를 삭제 대상으로 표시한다
             plan["dead"], head, title_changed = True, [(blk["head"], D)], False
@@ -836,12 +848,18 @@ def main(argv=None):
         rows.append([it["code"], s["row"], s["status"], ["• " + w for w in s["why"]], a.get("verdict", "(AI 판단 없음)"),
                      s["cite_cells"], s["text_cells"], s["level_cells"], ["• " + x for x in blocking], ["• " + x for x in memo]])
     xlsx = out_dir / f"현행화_리포트_{stamp}.xlsx"
-    report.add_changes(xlsx, log, notes, status=rows, status_notes=([warn] if warn else []) + [
+    # 반영본에 색 표시가 남았는지는 --final all 여부에 따라 다르므로 안내도 그에 맞춘다
+    if args.final == "all":
+        left_review = "--final all로 만들어, 반영본에서는 이 항목도 색을 지우고 확정했습니다. 색 표시는 검토용 파일에 있습니다."
+        left_unres = "나머지 제안은 --final all로 만들어 반영본에서 색을 지우고 확정했습니다. 색 표시는 검토용 파일에 있습니다."
+    else:
+        left_review, left_unres = "반영본에도 색 표시를 남겼습니다.", "나머지 제안은 색 표시로 남겼습니다."
+    report.add_changes(xlsx, log, notes, status=rows, status_notes=[w for w in (warn, final_warn) if w] + [
         f"자동 반영 {counts[automation.AUTO]}개 / 검토 필요 {counts[automation.REVIEW]}개 / 판단 불가 {counts[automation.UNRESOLVED]}개. "
         "상태는 실행을 멈추는 장치가 아니라, 어디부터 확인할지 알려 주는 표시입니다.",
         "자동 반영: 코드 검증을 모두 통과한 항목입니다. 반영본에서 색을 지우고 확정했습니다.",
-        "검토 필요: 제안은 만들었지만 사람이 정할 것이 남은 항목입니다. 반영본에도 색 표시를 남겼습니다.",
-        "판단 불가: AI 판단이 없거나 코드 검증에 걸린 항목입니다. 검증에 걸린 수정은 써 넣지 않았고, 나머지 제안은 색 표시로 남겼습니다."])
+        "검토 필요: 제안은 만들었지만 사람이 정할 것이 남은 항목입니다. " + left_review,
+        "판단 불가: AI 판단이 없거나 코드 검증에 걸린 항목입니다. 검증에 걸린 수정은 써 넣지 않았고, " + left_unres])
 
     by_col = {}
     for ref in review:

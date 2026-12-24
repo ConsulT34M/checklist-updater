@@ -20,8 +20,14 @@ AUTO, REVIEW, UNRESOLVED = "자동 반영", "검토 필요", "판단 불가"
 STATUSES = (AUTO, REVIEW, UNRESOLVED)
 MOVED_TYPES = ("근거 소멸", "번호 이동")
 
-# 금액·기간·비율: "3천만원", "50억원", "2년", "100분의 3"
-_NUM = re.compile(r"\d[\d,]*\s*(?:분의\s*\d[\d,]*|[조억만천백십]*\s*원|년|개월|배)")
+# 금액·기간·비율: "3천만원", "50억원", "1억5천만원", "2년", "100분의 3"
+# 금액은 "1억5천만원"처럼 단위가 여러 번 나와도 '원'까지 통째로 읽는다(끝의 "5천만원"만 읽으면 다른 금액과 같다고 보게 된다).
+# 숫자 중간이나 "제75조"의 숫자에서는 읽기 시작하지 않는다("제75조 3천만원"을 "75조3천만원"으로 읽지 않도록).
+_UNIT = "조억만천백십"
+_NUM = re.compile(
+    rf"(?<![제\d,])(?:"
+    rf"(?:\d[\d,]*\s*[{_UNIT}]+\s*)*\d[\d,]*\s*[{_UNIT}]*\s*원"  # 금액: (숫자+단위)가 이어지다 '원'으로 끝남
+    rf"|\d[\d,]*\s*(?:분의\s*\d[\d,]*|년|개월|배))")  # 비율·기간·배수
 _LAW_SUB = (("개법", "개인정보"), ("신법", "신용정보"))
 
 
@@ -47,17 +53,26 @@ def check_value(kind, value, texts):
     어느 항·호가 이 항목에 해당하는지는 AI가 고르고, 코드는 고른 줄에 그 값이 적혀 있는지만 확인한다.
     징역·벌금·과태료는 "3천만원 이하의 과태료"처럼 값과 종류가 붙어 있어야 하고, 과징금은 문장 모양이
     여러 가지라 값 안의 숫자(100분의 3, 50억원 등)가 모두 있고 '과징금'이라는 말이 있으면 통과시킨다.
+    숫자는 값과 근거 줄에서 같은 방법으로 통째로 읽어 통째로 견준다. 일부만 같은 것(100분의 3 ↔ 100분의 30,
+    5천만원 ↔ 1억5천만원)은 다른 값이다. 값의 금액을 끝까지 읽지 못했으면 통과시키지 않는다.
     """
     if not texts:
         return False, "근거 줄 번호표가 없습니다."
-    src = squash("\n".join(texts))
-    tokens = [squash(t) for t in _NUM.findall(value or "")]
-    if not tokens:
+    src = "|".join(squash(t) for t in texts)  # 줄 사이에는 표시를 넣어, 숫자가 두 줄에 걸쳐 읽히지 않게 한다
+    value = value or ""
+    found = list(_NUM.finditer(value))
+    if not found:
         return False, "값에 근거 줄과 대조할 숫자가 없습니다."
-    for t in tokens:
-        # 과징금은 값 뒤에 붙는 말이 정해져 있지 않으므로, 숫자가 더 이어지면(100분의 3 ↔ 100분의 30) 다른 값으로 본다
-        tail = r"(?!\d|,\d)" if kind == "과징금" else re.escape(f"이하의{kind}")
-        if not re.search(r"(?<![\d,])" + re.escape(t) + tail, src):
+    for m in found:
+        # 읽은 금액 바로 앞에 한글로 적은 단위가 남아 있으면("일억5천만원"의 "억") 금액의 뒷부분만 읽은 것이다
+        head = value[:m.start()].rstrip()
+        if m.group(0).endswith("원") and head[-1:] and head[-1] in _UNIT and not head[-2:-1].isdigit():
+            return False, "값의 금액을 끝까지 읽지 못했습니다: " + squash(head[-4:] + m.group(0))
+    in_src = [(m.group(0), m.end()) for m in _NUM.finditer(src)]
+    for t in (squash(m.group(0)) for m in found):
+        # 징역·벌금·과태료는 숫자 바로 뒤에 "이하의 과태료"가 붙어 있어야 한다. 과징금은 뒤에 붙는 말이 정해져 있지 않다
+        tail = "" if kind == "과징금" else f"이하의{kind}"
+        if not any(s == t and src.startswith(tail, end) for s, end in in_src):
             return False, "근거 줄에서 찾지 못한 값: " + (t if kind == "과징금" else f"{t} 이하의 {kind}")
     if kind == "과징금" and "과징금" not in src:
         return False, "근거 줄이 과징금 조항이 아닙니다."
