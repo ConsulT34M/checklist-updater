@@ -44,10 +44,14 @@ def main(argv=None):
         byl_dir = str(cand) if cand.is_dir() else None
 
     out_dir = Path(args.out)
+    report.stop_if_same(src, *report.result_files(out_dir, f"{datetime.date.today():%Y%m%d}"))
     report.stop_if_open(out_dir / f"현행화_리포트_{datetime.date.today():%Y%m%d}.xlsx")
     print(f"[1/3] 엑셀 읽기: {src.name}")
     layout, items, cites, orphans, pen_cites = extract.load(src)
     print(f"  시트 '{layout['sheet']}', 점검항목 {len(items)}개, 법령 열 {len(layout['law_cols'])}개, 조문 인용 {len(cites)}건, 처벌 조문 인용 {len(pen_cites)}건")
+    dup = extract.duplicate_message(items)
+    if dup:
+        sys.exit(dup)
 
     print("[2/3] 법제처 조회와 대조")
     api = LawApi(HERE / "cache", url=settings.get("서버_주소") or URL, refresh=args.refresh)

@@ -56,7 +56,8 @@ def main(argv=None):
 
     stamp = datetime.date.today().strftime("%Y%m%d")
     try:  # 결과 파일이 Excel에 열려 있으면 AI 호출(비용)까지 간 뒤에 멈추게 되므로 맨 먼저 확인한다
-        report.stop_if_open(*(HERE / "out" / f"현행화_{name}_{stamp}.xlsx" for name in ("리포트", "체크리스트_검토용", "체크리스트")))
+        report.stop_if_same(src, *report.result_files(HERE / "out", stamp))  # 넣은 엑셀이 결과 파일 자리에 있으면 덮어써서 망가진다
+        report.stop_if_open(*report.result_files(HERE / "out", stamp))
     except SystemExit as e:
         print(e)
         return 1

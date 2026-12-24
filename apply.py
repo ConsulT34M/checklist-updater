@@ -20,6 +20,7 @@
 """
 import argparse
 import hashlib
+import io
 import json
 import re
 import sys
@@ -35,7 +36,7 @@ from lxml import etree  # noqa: E402
 import automation  # noqa: E402
 from automation import AUTO  # noqa: E402
 from compare import V_ERR, clean_unit, norm, sim, units_of  # noqa: E402
-from extract import BYL, HEAD, TAG, sheet_fingerprint  # noqa: E402
+from extract import BYL, HEAD, TAG, duplicate_message, sheet_fingerprint  # noqa: E402
 
 K, A, D = "keep", "add", "del"
 BLUE, RED = "FF0000FF", "FFFF0000"
@@ -138,6 +139,33 @@ def _insert_in_order(dst, text, hint):
     units.insert(pos, (text, A))
 
 
+def added_tail(line, cur_units):
+    """인용한 줄이 현행 문장 하나의 앞부분과 똑같고 그 뒤에 글이 더 이어지면, 더 붙은 글을 돌려준다(없으면 빈 글자).
+
+    "…하여야 한다." 뒤에 "다만, …" 같은 단서가 붙은 경우다. 인용한 줄이 현행 조문 안에 그대로 있어서 글자 대조로는
+    '그대로'로 보이므로 따로 찾는다. 문장 중간에서 줄만 바꿔 적은 발췌는 세지 않도록 마침표로 끝나는 줄만 본다.
+    cur_units는 개정 표시를 뗀(clean_unit) 현행 문장들이다.
+    """
+    nl = norm(line)
+    if len(nl) < 8 or not nl.endswith("."):
+        return ""
+    for u in cur_units:
+        nu = norm(u)
+        if len(nu) > len(nl) and nu.startswith(nl):
+            k = next(k for k in range(1, len(u) + 1) if len(norm(u[:k])) >= len(nl))
+            return u[k:].strip()
+    return ""
+
+
+def note_tail(log, code, cell, kind, target, line, cur_units):
+    """그대로 두는 줄 뒤에 현행 조문에는 글이 더 있으면 변경 내역에 적고, 사람이 확인할 곳으로 올린다."""
+    tail = added_tail(line, cur_units)
+    if tail:
+        log.add(code, cell, kind, target, line.strip(), "(그대로 둠)", BY_CODE,
+                "인용한 문장은 현행 조문에 그대로 있지만, 현행 조문에는 그 뒤에 글이 더 있습니다: \""
+                + (tail if len(tail) <= 200 else tail[:200] + "…") + "\" 단서나 예외라면 이 칸에도 넣을지 확인하세요.", check=True)
+
+
 def plan_block(blk, res, ai, is_pen, col_of_rule, moves, log):
     """조문 인용 하나를 어떻게 다시 쓸지 정한다.
 
@@ -153,7 +181,8 @@ def plan_block(blk, res, ai, is_pen, col_of_rule, moves, log):
     same = (lambda p: (not hard_dead) and p["rule"] == res["official"] and p["label"] == label)
     own, other = [p["text"] for p in picked if same(p)], [p for p in picked if not same(p)]
     # 현행 조문에서 각 줄이 몇 번째인지(옮겨 온 줄을 순서에 맞게 끼울 때 쓴다)
-    cur_index = {norm(clean_unit(u)): i for i, u in enumerate(units_of(res.get("cur_text") or "", res.get("kind") or "law"))}
+    cur_units = [clean_unit(u) for u in units_of(res.get("cur_text") or "", res.get("kind") or "law")]
+    cur_index = {norm(u): i for i, u in enumerate(cur_units)}
     own.sort(key=lambda u: cur_index.get(norm(u), 10 ** 6))
     ai_type = (ai or {}).get("type")
     ai_note = " / ".join(x for x in ((ai or {}).get("note"), f"대신 쓸 근거: {ai['replacement']}" if (ai or {}).get("replacement") else "") if x)
@@ -210,6 +239,8 @@ def plan_block(blk, res, ai, is_pen, col_of_rule, moves, log):
                 p = pairs.get(norm(raw)) if raw.strip() else None
                 if p is None:
                     units.append((raw, K))
+                    if raw.strip():
+                        note_tail(log, code, cell, kind, target, raw, cur_units)
                     continue
                 new = clean_unit(p["new"])
                 if new and norm(new) not in seen:
@@ -227,6 +258,8 @@ def plan_block(blk, res, ai, is_pen, col_of_rule, moves, log):
                             check=True)
         else:  # keep
             units = ([(blk["inline"], K)] if inline else []) + [(l, K) for l in body]
+            for o in olds:
+                note_tail(log, code, cell, kind, target, o, cur_units)
         if mode != "keep" and units and all(k == D for _, k in units):
             # 남는 문장이 하나도 없으면 제목만 남기지 않고 조문 전체를 삭제 대상으로 표시한다
             plan["dead"], head, title_changed = True, [(blk["head"], D)], False
@@ -438,7 +471,13 @@ def build(ws, data, judged):
         for n, r in enumerate(results):
             expect.setdefault(r["code"], {})[ids[(key, n)]] = (r["cell"], r["label"])
     judged = dict(judged)
-    facts = {it["code"]: {"no_judgment": "", "edit_fail": [], "fix_fail": [], "cell_fail": [], "moved": []} for it in data["items"]}
+    facts = {it["code"]: {"no_judgment": "", "edit_fail": [], "fix_fail": [], "cell_fail": [], "moved": [], "lookup_fail": []}
+             for it in data["items"]}
+    # 법제처 조회가 안 된 조문 인용: 이런 것이 있는 항목은 AI 답이 있어도 '자동 반영'이 되면 안 된다
+    for results in (data["results"], data["penalty_results"]):
+        for r in results:
+            if (r["verdict"] == V_ERR or r.get("cmp_failed")) and r["code"] in facts:
+                facts[r["code"]]["lookup_fail"].append(f"{r['cell']} {r['label']}")
     for code in list(judged):
         got = {cid: (v["cell"], v["label"]) for cid, v in (judged[code].get("cite_info") or {}).items()}
         if got != expect.get(code, {}):
@@ -553,6 +592,8 @@ def build(ws, data, judged):
             if new:
                 rows = (evidence.get(ref) or []) if evidence is not None else None
                 ok, why = automation.check_value(kind, new, [l["text"] for l in rows] if rows is not None else picked)
+                if ok and rows:  # 값이 적힌 줄이 이 칸과 같은 법의 조문인지도 본다
+                    ok, why = automation.check_law(sub, rows)
                 proof = "근거 줄에서 값 확인: " + ", ".join(dict.fromkeys(f"{l['rule']} {l['label']}" for l in rows)) if rows else "근거 줄에서 값 확인"
             else:
                 ok, why = automation.check_clear(kind, pen_before.get((it["code"], sub), []), pen_after.get((it["code"], sub), []))
@@ -654,7 +695,8 @@ def write_cells(root, cells, fonts):
 
 
 def write_xlsx(src, dst, sheet_name, cells, fonts):
-    with zipfile.ZipFile(src) as zin:
+    # 원본을 먼저 다 읽은 뒤에 쓴다. 읽는 도중에 같은 파일을 쓰게 되어도 파일이 망가지지 않게 하려는 것이다
+    with zipfile.ZipFile(io.BytesIO(Path(src).read_bytes())) as zin:
         target = sheet_path(zin, sheet_name)
         root = etree.fromstring(zin.read(target))
         write_cells(root, cells, fonts)
@@ -694,7 +736,11 @@ def main(argv=None):
     out_dir = res_path.parent
     out_review = out_dir / f"현행화_체크리스트_검토용_{stamp}.xlsx"
     out_final = out_dir / f"현행화_체크리스트_{stamp}.xlsx"
+    report.stop_if_same(src, out_review, out_final, out_dir / f"현행화_리포트_{stamp}.xlsx")
     report.stop_if_open(out_review, out_final, out_dir / f"현행화_리포트_{stamp}.xlsx")
+    dup = duplicate_message(data["items"])
+    if dup:
+        sys.exit(dup)
 
     wb = openpyxl.load_workbook(src)
     if L["sheet"] not in wb.sheetnames:
@@ -767,6 +813,13 @@ def main(argv=None):
              f"AI 판단을 반영한 항목: {n_ai}/{n_items}개."]
     if jnote:
         notes.append(jnote)
+    # --final all은 검토가 끝났다고 보고 모두 확정한다. 검토가 필요하거나 판단하지 못한 항목이 섞여 있으면 알린다
+    final_warn = ""
+    if args.final == "all" and counts[automation.AUTO] < n_items:
+        final_warn = (f"※ --final all: 검토 필요 {counts[automation.REVIEW]}개, 판단 불가 {counts[automation.UNRESOLVED]}개 항목도 "
+                      "확인 없이 확정했습니다. 이 항목들의 빨간 글자(삭제 대상)는 반영본에서 지워졌습니다. "
+                      "사람이 검토용 파일로 검토를 마친 경우에만 이 반영본을 쓰세요.")
+        notes.insert(0, final_warn)
     # 법제처 조회에 실패한 것이 있으면 결과가 덜 된 것임을 맨 앞에 적는다
     n_fail = int(data.get("lookup_failed") or 0)
     n_err = sum(1 for r in list(data.get("results") or []) + list(data.get("penalty_results") or []) if r.get("verdict") == V_ERR)
@@ -805,6 +858,8 @@ def main(argv=None):
     print(f"검토용(모든 제안을 색으로 표시): {out_review}")
     if args.final == "all":
         print(f"반영본(모든 항목 확정, 색 없음): {out_final}")
+        if final_warn:
+            print(final_warn)
     elif counts[automation.AUTO] == n_items:
         print(f"반영본(모든 항목이 자동 반영, 색 없음): {out_final}")
     else:

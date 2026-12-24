@@ -162,6 +162,24 @@ def sheet_fingerprint(wb, sheet_name):
     return hashlib.sha256(raw).hexdigest()
 
 
+def duplicate_message(items):
+    """같은 항목코드가 여러 행에 있으면 멈추면서 보여 줄 안내문을, 없으면 빈 글자를 돌려준다.
+
+    대조 결과·AI 판단·자동화 상태를 모두 항목코드로 묶기 때문에, 코드가 겹치면 두 행의 결과가 섞이고
+    한 행은 상태 없이 확정되어 버린다. 그래서 겹치는 코드가 있으면 시작하지 않는다.
+    """
+    rows = {}
+    for it in items:
+        rows.setdefault(it["code"], []).append(it["row"])
+    dup = {code: r for code, r in rows.items() if len(r) > 1}
+    if not dup:
+        return ""
+    return ("항목코드가 겹치는 행이 있어 멈췄습니다: "
+            + ", ".join(f"{code}({', '.join(f'{r}행' for r in rs)})" for code, rs in dup.items())
+            + "\n이 도구는 결과를 항목코드로 묶기 때문에, 코드가 같으면 두 행의 결과가 섞입니다. "
+              "엑셀에서 코드를 서로 다르게 고친 뒤 다시 실행하세요.")
+
+
 def load(path):
     wb = openpyxl.load_workbook(path)
     layout = find_layout(wb)

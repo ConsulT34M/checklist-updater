@@ -1,5 +1,6 @@
 """결과를 엑셀 리포트로 쓴다. 원본 체크리스트는 건드리지 않고 새 파일을 만든다."""
 import datetime
+import os
 from collections import Counter, defaultdict
 
 from pathlib import Path
@@ -271,6 +272,29 @@ def stop_if_open(*paths):
                 locked.append(p.name)
     if locked:
         raise SystemExit("다음 파일이 Excel에 열려 있어 새로 쓸 수 없습니다. Excel에서 닫은 뒤 다시 실행하세요: " + ", ".join(locked))
+
+
+def result_files(out_dir, stamp):
+    """그 날짜에 이 도구가 out 폴더에 새로 쓰는 엑셀 세 개."""
+    return [Path(out_dir) / f"현행화_{name}_{stamp}.xlsx" for name in ("리포트", "체크리스트_검토용", "체크리스트")]
+
+
+def stop_if_same(src, *paths):
+    """넣은 엑셀이 이 도구가 새로 쓰는 결과 파일과 같은 파일이면 멈춘다.
+
+    오늘 만든 반영본을 out 폴더에 둔 채 그대로 다시 넣으면, 읽고 있는 파일 위에 결과를 쓰게 되어 그 파일이 망가진다.
+    """
+    here = os.path.normcase(os.path.abspath(src))
+    for p in map(Path, paths):
+        same = os.path.normcase(os.path.abspath(p)) == here
+        if not same and p.exists():
+            try:
+                same = os.path.samefile(src, p)
+            except OSError:
+                same = False
+        if same:
+            raise SystemExit(f"넣은 엑셀이 이 도구가 새로 쓰는 결과 파일({p.name})과 같은 파일입니다. 그대로 돌리면 이 파일이 지워지므로 멈췄습니다.\n"
+                             "이 파일을 다른 이름으로 저장하거나 out 폴더 밖으로 옮긴 뒤, 그 파일로 다시 실행하세요.")
 
 
 C_SHEET = "체크리스트 변경 내역"

@@ -6,10 +6,12 @@
 
 기준은 AI가 스스로 매긴 확신도가 아니라 코드로 확인되는 사실이다.
 
-    판단 불가   AI 답이 없다 / 답의 번호표나 인용 id가 자료와 맞지 않는다 / 고칠 문구를 칸에서 찾지 못했다 /
-                처벌 수준 값이 근거 조문 줄에 없다 / AI가 처벌 수준을 판단하지 못했다
+    판단 불가   AI 답이 없다 / 법제처 조회가 안 된 조문이 있다 / 답의 번호표나 인용 id가 자료와 맞지 않는다 /
+                고칠 문구를 칸에서 찾지 못했다 / 처벌 수준 값이 근거 조문 줄에 없거나 그 줄이 다른 법의 조문이다 /
+                AI가 처벌 수준을 판단하지 못했다
     검토 필요   코드 검증은 통과했지만 사람이 정할 것이 남았다: AI가 반영 전에 확인하라고 한 것이 있다 /
-                없어지거나 옮겨 간 조문이 있다 / 항목을 지울지 정해야 한다 / 글자 대조로만 바꾼 줄이 미덥지 않다
+                없어지거나 옮겨 간 조문이 있다 / 항목을 지울지 정해야 한다 / 글자 대조로만 바꾼 줄이 미덥지 않다 /
+                그대로 둔 문장 뒤에 현행 조문에는 글(단서·예외)이 더 붙어 있다
     자동 반영   위에 하나도 걸리지 않았다
 """
 import re
@@ -53,11 +55,27 @@ def check_value(kind, value, texts):
     if not tokens:
         return False, "값에 근거 줄과 대조할 숫자가 없습니다."
     for t in tokens:
-        tail = "" if kind == "과징금" else f"이하의{kind}"
+        # 과징금은 값 뒤에 붙는 말이 정해져 있지 않으므로, 숫자가 더 이어지면(100분의 3 ↔ 100분의 30) 다른 값으로 본다
+        tail = r"(?!\d|,\d)" if kind == "과징금" else re.escape(f"이하의{kind}")
         if not re.search(r"(?<![\d,])" + re.escape(t) + tail, src):
             return False, "근거 줄에서 찾지 못한 값: " + (t if kind == "과징금" else f"{t} 이하의 {kind}")
     if kind == "과징금" and "과징금" not in src:
         return False, "근거 줄이 과징금 조항이 아닙니다."
+    return True, ""
+
+
+def check_law(sub, rows):
+    """처벌 수준 칸의 법(개법/신법)과 근거 줄의 법이 같은지 본다. 반환: (통과 여부, 통과하지 못한 까닭)
+
+    rows: AI가 근거로 짚은 줄 [{rule, label, text, …}]. 값이 줄에 적혀 있어도, 그 줄이 다른 법의 조문이면
+    이 칸의 근거가 될 수 없다. 칸이나 줄이 어느 법인지 알 수 없으면 따지지 않는다.
+    """
+    if sub not in {s for s, _ in _LAW_SUB}:
+        return True, ""
+    other = list(dict.fromkeys(f"{r.get('rule', '')} {r.get('label', '')}".strip() for r in rows
+                               if law_sub(r.get("rule")) not in (None, sub)))
+    if other:
+        return False, "근거 줄이 이 칸과 다른 법의 조문입니다: " + ", ".join(other)
     return True, ""
 
 
@@ -93,14 +111,17 @@ def classify(judgment, facts):
         edit_fail     칸에서 찾지 못한 문구 수정 ["H46: 까닭", …]
         fix_fail      근거 줄에서 확인하지 못한 처벌 수준 값 ["V46: 까닭", …]
         cell_fail     반영하지 못한 칸 ["N46: 까닭", …]
+        lookup_fail   법제처 조회가 안 된 조문 인용 ["N46 제29조", …]
         moved         없어지거나 옮겨 간 조문 ["Q46 제5조", …]
         code_checks   글자 대조로만 바꿔 확인이 필요한 곳 ["N46 제29조: 까닭", …]
         changed       이 항목에서 바뀌는 칸 수
     """
+    # 법제처 조회가 안 된 조문이 있으면 자료가 덜 된 것이므로, AI 답이 있어도 '자동 반영'이나 '검토 필요'로 올리지 않는다
+    lookup = facts.get("lookup_fail") or []
+    bad = [f"법제처 조회가 안 된 조문 인용이 {len(lookup)}건 있어 이 항목은 확인이 덜 됐습니다. 잠시 뒤 다시 실행하세요: " + _some(lookup)] if lookup else []
     if not judgment:
-        return UNRESOLVED, [facts.get("no_judgment") or "AI 판단이 없습니다. 점검항목·상세 설명·진단 기준·처벌 수준 칸은 확인하지 않았습니다."]
+        return UNRESOLVED, [facts.get("no_judgment") or "AI 판단이 없습니다. 점검항목·상세 설명·진단 기준·처벌 수준 칸은 확인하지 않았습니다."] + bad
     answer = judgment.get("answer") or {}
-    bad = []
     if judgment.get("problems"):
         bad.append("AI 답이 보낸 자료와 맞지 않습니다: " + _some(judgment["problems"]))
     if facts.get("cell_fail"):
@@ -124,7 +145,7 @@ def classify(judgment, facts):
     if facts.get("moved"):
         why.append(f"없어지거나 옮겨 간 조문이 {len(facts['moved'])}건 있습니다. 대신 실은 근거가 맞는지 확인하세요: " + _some(facts["moved"]))
     if facts.get("code_checks"):
-        why.append(f"글자 대조만으로 바꾼 곳 가운데 확인할 것이 {len(facts['code_checks'])}건 있습니다: " + _some(facts["code_checks"]))
+        why.append(f"글자 대조만으로 처리한 곳 가운데 확인할 것이 {len(facts['code_checks'])}건 있습니다: " + _some(facts["code_checks"]))
     if why:
         return REVIEW, why
     return AUTO, ["코드 검증을 통과했습니다." if facts.get("changed") else "고칠 것이 없습니다."]

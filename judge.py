@@ -648,15 +648,20 @@ def main(argv=None):
             print("받아 둔 AI 판단이 없습니다.")
             return 0
 
-    if jobs:
-        if not args.yes:
-            try:
-                answer = input(f"Claude API를 {len(jobs)}번 호출합니다(비용 발생). 계속할까요? (y/N) ")
-            except EOFError:  # 물어볼 수 없는 환경이면 호출하지 않는다
-                answer = ""
-            if answer.strip().lower() != "y":
-                print("호출하지 않았습니다.")
+    declined = False
+    if jobs and not args.yes:
+        try:
+            answer = input(f"Claude API를 {len(jobs)}번 호출합니다(비용 발생). 계속할까요? (y/N) ")
+        except EOFError:  # 물어볼 수 없는 환경이면 호출하지 않는다
+            answer = ""
+        if answer.strip().lower() != "y":
+            print("호출하지 않았습니다.")
+            if not done:
                 return 1
+            # 새로 부르지 않아도, 전에 돈을 내고 받아 둔 판단은 버리지 않고 판단 파일에 적는다
+            print(f"전에 받아 둔 판단 {len(done)}개는 그대로 씁니다.")
+            jobs, declined = [], True
+    if jobs:
         import anthropic  # 호출할 때만 필요하다
 
         lock = threading.Lock()
@@ -760,7 +765,7 @@ def main(argv=None):
               + (f" → 약 ${cost:.2f}" if cost is not None else ""))
     print(f"판단 결과: {out_json}")
     print(f"리포트에 'AI 판단' 시트 추가: {xlsx}")
-    return 0
+    return 1 if declined else 0  # 새로 받기를 거절했으면 1: 받아 둔 판단만 적었다는 뜻이다
 
 
 if __name__ == "__main__":

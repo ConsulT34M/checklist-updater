@@ -314,6 +314,7 @@ def judge(c, rule, art, toc_for_move):
         if res["title_changed"] and res["verdict"] != V_REPLACED:
             res["explain"] += f" 조문 제목이 '{art['title']}'(으)로 바뀌었습니다."
         if art.get("cmp_failed"):
+            res["cmp_failed"] = True  # 실패했을 때만 적는다(정상 실행의 결과 파일은 전과 똑같다). 엑셀 반영 단계가 이 항목을 '판단 불가'로 둔다
             res["explain"] += " 법제처 신구 대비를 받지 못해, 같은 조의 다른 변경은 확인하지 못했습니다. 다시 실행해 확인하세요."
 
     # 법제처 신구 대비: 인용한 항에 걸린 변경과 그 밖의 변경을 나눈다

@@ -76,7 +76,11 @@ def run_step(script, args, say, holder, quiet=False):
 def pipeline(xlsx, want_ai, say, status, ask, holder):
     """대조 → AI 판단 → 엑셀 반영. 반환: (끝까지 갔는가, 한 줄 요약)"""
     stamp = datetime.date.today().strftime("%Y%m%d")
-    bad = locked([OUT / f"현행화_{name}_{stamp}.xlsx" for name in ("리포트", "체크리스트_검토용", "체크리스트")])
+    outs = [OUT / f"현행화_{name}_{stamp}.xlsx" for name in ("리포트", "체크리스트_검토용", "체크리스트")]
+    here = os.path.normcase(os.path.abspath(str(xlsx)))
+    if any(os.path.normcase(os.path.abspath(str(p))) == here for p in outs):  # 그대로 돌리면 읽던 파일 위에 써서 그 파일이 망가진다
+        return False, "고른 엑셀이 이 도구가 오늘 새로 쓰는 결과 파일입니다. 다른 이름으로 저장하거나 out 폴더 밖으로 옮긴 뒤 다시 고르세요."
+    bad = locked(outs)
     if bad:
         return False, "결과 파일이 Excel에 열려 있습니다. 닫은 뒤 다시 실행하세요: " + ", ".join(bad)
 
